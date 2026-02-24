@@ -28,7 +28,12 @@ def output_codec_args(output_path: Path) -> list[str]:
     return ["-c:a", "pcm_s16le"]
 
 
-def remove_guitar(input_path: Path, output_path: Path, model: str) -> None:
+def remove_guitar(
+    input_path: Path,
+    output_path: Path,
+    model: str,
+    other_level: float,
+) -> None:
     if not input_path.exists():
         raise FileNotFoundError(str(input_path))
 
@@ -56,23 +61,32 @@ def remove_guitar(input_path: Path, output_path: Path, model: str) -> None:
     drums = track_dir / "drums.wav"
     bass = track_dir / "bass.wav"
     vocals = track_dir / "vocals.wav"
+    other = track_dir / "other.wav"
 
     if not (drums.exists() and bass.exists() and vocals.exists()):
         raise RuntimeError(f"Missing expected stems in {track_dir}")
 
     # Mix drums + bass + vocals to approximate "no guitar".
-    ffmpeg_cmd = [
-        "ffmpeg",
-        "-y",
-        "-i",
-        str(drums),
-        "-i",
-        str(bass),
-        "-i",
-        str(vocals),
-        "-filter_complex",
-        "amix=inputs=3:duration=longest:dropout_transition=2",
-    ]
+    # Optionally mix some "other" back in at reduced level.
+    filter_parts = []
+    inputs = [drums, bass, vocals]
+    if other_level > 0.0:
+        if not other.exists():
+            raise RuntimeError(f"Missing expected stem {other}")
+        inputs.append(other)
+        filter_parts.append(f"[3:a]volume={other_level}[other]")
+        filter_parts.append(
+            "[0:a][1:a][2:a][other]amix=inputs=4:duration=longest:dropout_transition=2"
+        )
+    else:
+        filter_parts.append(
+            "[0:a][1:a][2:a]amix=inputs=3:duration=longest:dropout_transition=2"
+        )
+
+    ffmpeg_cmd = ["ffmpeg", "-y"]
+    for stem in inputs:
+        ffmpeg_cmd += ["-i", str(stem)]
+    ffmpeg_cmd += ["-filter_complex", ";".join(filter_parts)]
     ffmpeg_cmd += output_codec_args(output_path)
     ffmpeg_cmd.append(str(output_path))
     run(ffmpeg_cmd)
@@ -92,9 +106,16 @@ def main() -> None:
         default="htdemucs",
         help="Demucs model name (default: htdemucs)",
     )
+    parser.add_argument(
+        "--other-level",
+        type=float,
+        default=0.0,
+        help="Mix back in a fraction of the 'other' stem (0.0-1.0). "
+        "Use 0.5 to reduce guitar roughly by half.",
+    )
     args = parser.parse_args()
 
-    remove_guitar(Path(args.input), Path(args.output), args.model)
+    remove_guitar(Path(args.input), Path(args.output), args.model, args.other_level)
 
 
 if __name__ == "__main__":
